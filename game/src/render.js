@@ -20,6 +20,20 @@ function mixFog(hex, f) {
   return `rgb(${m[0]},${m[1]},${m[2]})`;
 }
 
+// Per-racer silhouette kit (visual only — physics untouched): wing style,
+// helmet and accent colours, nose/pod proportions. Rivals must read as
+// different machines at thumbnail size, not one box in eight colours.
+const KART_KIT = [
+  { wing: 'tall', wingW: 1.7, helmet: '#23272e', accent: '#f4f6f8', noseW: 0.95, pod: 1.0 },   // VEX
+  { wing: 'low', wingW: 1.45, helmet: '#f4f6f8', accent: '#23272e', noseW: 0.8, pod: 0.85 },   // MIRA
+  { wing: 'fin', wingW: 0.16, helmet: '#ffd23e', accent: '#f4f6f8', noseW: 1.05, pod: 1.1 },   // SOLO
+  { wing: 'tall', wingW: 1.85, helmet: '#f4f6f8', accent: '#19c2e8', noseW: 0.85, pod: 1.15 },  // PIKE
+  { wing: 'tall', wingW: 1.55, helmet: '#f4f6f8', accent: '#ffd23e', noseW: 0.95, pod: 1.0 },   // YOU
+  { wing: 'low', wingW: 1.75, helmet: '#23272e', accent: '#f4f6f8', noseW: 1.0, pod: 0.9 },     // JUNO
+  { wing: 'fin', wingW: 0.16, helmet: '#f4f6f8', accent: '#ffd23e', noseW: 0.8, pod: 1.05 },    // OTTO
+  { wing: 'tall', wingW: 1.5, helmet: '#d8402e', accent: '#23272e', noseW: 1.1, pod: 0.95 },    // REZA
+];
+
 export class Renderer {
   constructor(canvas, track) {
     this.canvas = canvas;
@@ -192,7 +206,18 @@ export class Renderer {
     };
     hillLayer(H * 0.565, H * 0.16, this.camHeading * 1.6, '#8fb996', 9.4, 23.0);
     hillLayer(H * 0.578, H * 0.105, this.camHeading * 2.6 + 2.1, '#679c5c', 12.6, 31.0);
-    ctx.fillStyle = COLORS.grassDark; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    // ground plane: mown bands that grow toward the viewer (perspective
+    // spacing) over a soft vertical falloff, so the plain is never one
+    // flat fill; the road and its verges paint over the middle
+    const ground = ctx.createLinearGradient(0, H * 0.55, 0, H);
+    ground.addColorStop(0, '#639a54'); ground.addColorStop(1, COLORS.grassDark);
+    ctx.fillStyle = ground; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    let bandY = H * 0.552, bandH = H * 0.006;
+    for (let i = 0; bandY < H; i++) {
+      ctx.fillStyle = i % 2 ? 'rgba(255,255,235,0.055)' : 'rgba(18,48,20,0.055)';
+      ctx.fillRect(0, bandY, W, bandH);
+      bandY += bandH; bandH *= 1.55;
+    }
     // horizon fog band: melts hill bases and the far grass into the sky
     const fogBand = ctx.createLinearGradient(0, H * 0.40, 0, H * 0.60);
     fogBand.addColorStop(0, 'rgba(230,242,240,0)');
@@ -207,7 +232,8 @@ export class Renderer {
     const sorted = [...race.karts].sort((a, b) =>
       Math.hypot(b.x - this.camX, b.z - this.camZ) - Math.hypot(a.x - this.camX, a.z - this.camZ));
     for (const kart of sorted) this.drawKart(kart, race);
-    this.drawTow(race); // ribbon over the karts: it is the signature read
+    this.drawTow(race); // ribbon over the rivals: it is the signature read
+    this.drawKart(player, race); // player occludes the stream's near end
     this.drawParticles(race, dt);
     if (boosting) this.drawSpeedLines();
   }
@@ -226,10 +252,24 @@ export class Renderer {
       // distance fog: far segments melt toward the horizon haze colour
       const fogF = Math.max(0, Math.min(0.62, ((s - player.s) - 62) / 135)) * 0.62;
       const F = (hex) => mixFog(hex, fogF);
-      // runoff / grass verge
+      // runoff / grass verge: mow stripes alternate per segment, with a
+      // deterministic patch band on each side so the verge has grain
       this.quad3(edge(a, -(ha + 6.8)), edge(a, ha + 6.8), edge(b, hb + 6.8), edge(b, -(hb + 6.8)),
         F(seg % 2 ? COLORS.grass : COLORS.grassDark));
-      this.quad3(edge(a, -(ha + 1.6)), edge(a, ha + 1.6), edge(b, hb + 1.6), edge(b, -(hb + 1.6)), F(COLORS.runoff));
+      for (const side of [-1, 1]) {
+        const hash = ((seg * 2654435761 + (side > 0 ? 97 : 13)) >>> 0) % 100 / 100;
+        if (hash < 0.72) {
+          const lat0 = ha + 2.1 + hash * 2.2, lat1 = lat0 + 1.1 + hash * 1.3;
+          const patch = hash < 0.36 ? '#558f47' : '#6cab5a';
+          this.quad3(edge(a, side * lat0), edge(a, side * lat1),
+            edge(b, side * (lat1 + hb - ha)), edge(b, side * (lat0 + hb - ha)), F(patch));
+        }
+        // pale worn edge where runoff meets grass
+        this.quad3(edge(a, side * (ha + 1.6)), edge(a, side * (ha + 1.95)),
+          edge(b, side * (hb + 1.95)), edge(b, side * (hb + 1.6)), F('#d8c49a'));
+      }
+      this.quad3(edge(a, -(ha + 1.6)), edge(a, ha + 1.6), edge(b, hb + 1.6), edge(b, -(hb + 1.6)),
+        F(seg % 2 ? COLORS.runoff : '#bfa678'));
       // kerbs
       const kerb = F(seg % 2 ? COLORS.kerbA : COLORS.kerbB);
       this.quad3(edge(a, -(ha + 0.8)), edge(a, -ha), edge(b, -hb), edge(b, -(hb + 0.8)), kerb);
@@ -309,11 +349,13 @@ export class Renderer {
           const lat = side * (d.width / 2 + 1.4);
           this.box(d.x - fz * lat, elev, d.z + fx * lat, d.heading, 0.6, 6.4, 0.6, '#39424f', '#2c343f', '#39424f');
         }
-        this.box(d.x, elev + 5.6, d.z, d.heading, d.width + 3.4, 1.5, 0.5, '#17324a', '#122636', '#f4f7fa');
+        // slim banner: the gantry frames the straight, it does not shout
+        this.box(d.x, elev + 5.85, d.z, d.heading, d.width + 3.4, 1.0, 0.5, '#17324a', '#122636', '#e9eef2');
+        this.box(d.x, elev + 5.78, d.z, d.heading, d.width + 3.4, 0.09, 0.54, '#c98a2d', '#a96f1f', '#c98a2d');
         const c = this.project(d.x, elev + 6.35, d.z);
         if (c && c[2] < 160) {
-          ctx.fillStyle = '#17324a';
-          ctx.font = `800 ${Math.max(9, scale * 0.95)}px system-ui, sans-serif`;
+          ctx.fillStyle = '#33506b';
+          ctx.font = `700 ${Math.max(8, scale * 0.58)}px system-ui, sans-serif`;
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText('SLIPSTREAM SYNDICATE', c[0], c[1]);
         }
@@ -384,13 +426,17 @@ export class Renderer {
       const o = off * width * 1.32;
       const a = [target.x - Math.sin(target.heading) * 1.3 + rx * o, targetElev + 0.62, target.z - Math.cos(target.heading) * 1.3 + rz * o];
       const b = [me.x + fx * 1.5 + rx * o * 0.35, elev + 0.55, me.z + fz * 1.5 + rz * o * 0.35];
-      const baseAlpha = off === 0 ? 0.88 : 0.58;
+      const baseAlpha = off === 0 ? 0.60 : 0.46;
       for (let i = 0; i < SEG; i++) {
         const t0 = i / SEG, t1 = (i + 1) / SEG;
         const tm = (t0 + t1) / 2;
-        // alpha envelope + a travelling pulse so the stream visibly flows
-        const envelope = Math.sin(Math.PI * Math.pow(tm, 0.82));
-        const pulse = 0.78 + 0.22 * Math.sin(tm * 14 - this.time * 16 + off * 1.7);
+        // alpha envelope + a gentle travelling pulse: smooth airflow,
+        // never a glittering centre line
+        // envelope fades hard into the player's nose so the stream never
+        // washes over the player's helmet
+        const envelope = Math.sin(Math.PI * Math.pow(tm, 0.82))
+          * (tm > 0.72 ? Math.max(0.12, 1 - (tm - 0.72) / 0.28 * 0.88) : 1);
+        const pulse = 0.90 + 0.10 * Math.sin(tm * 9 - this.time * 10 + off * 1.7);
         const alpha = baseAlpha * Math.pow(envelope, 0.45) * pulse;
         if (alpha < 0.015) continue;
         const at = (t) => {
@@ -421,31 +467,34 @@ export class Renderer {
       const dx = pb[0] - pa[0], dy = pb[1] - pa[1];
       const len = Math.hypot(dx, dy) || 1;
       const ux = dx / len, uy = dy / len, px = -uy, py = ux;
-      ctx.fillStyle = '#ffffff';
-      for (let i = 0; i < 4; i++) {
-        const t = ((i / 5 + (this.time * 0.9) % 0.2) % 1);
-        const cxp = pa[0] + dx * t, cyp = pa[1] + dy * t;
-        const size = 11 + t * 18;
-        this.poly([
-          [cxp + ux * size, cyp + uy * size],
-          [cxp - ux * size * 0.5 + px * size * 0.75, cyp - uy * size * 0.5 + py * size * 0.75],
-          [cxp - ux * size * 0.5 - px * size * 0.75, cyp - uy * size * 0.5 - py * size * 0.75],
-        ], 'rgba(255,255,255,0.85)');
-      }
-      // dense wind streaks racing down the stream toward the player
+      // open chevron strokes (not filled triangles) drifting to the player
       ctx.lineCap = 'round';
-      for (let i = 0; i < 22; i++) {
-        const lane = ((i * 37) % 11) / 10 - 0.5;           // -0.5..0.5 across the stream
-        const speed = 0.55 + ((i * 53) % 10) / 22;
-        const t = (i / 22 + this.time * speed) % 1;
+      for (let i = 0; i < 3; i++) {
+        const t = ((i / 4 + (this.time * 0.55) % 0.25) % 1);
+        const cxp = pa[0] + dx * t, cyp = pa[1] + dy * t;
+        const size = 6 + t * 9;
+        ctx.strokeStyle = `rgba(255,255,255,${(0.5 * Math.sin(Math.PI * t)).toFixed(3)})`;
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(cxp - ux * size * 0.4 + px * size * 0.8, cyp - uy * size * 0.4 + py * size * 0.8);
+        ctx.lineTo(cxp + ux * size * 0.7, cyp + uy * size * 0.7);
+        ctx.lineTo(cxp - ux * size * 0.4 - px * size * 0.8, cyp - uy * size * 0.4 - py * size * 0.8);
+        ctx.stroke();
+      }
+      // sparse wind streaks kept off the centre axis, so the middle of
+      // the stream stays a calm sheet of moving air
+      for (let i = 0; i < 12; i++) {
+        const lane = (i % 2 ? 1 : -1) * (0.24 + ((i * 37) % 7) / 7 * 0.3);
+        const speed = 0.45 + ((i * 53) % 10) / 26;
+        const t = (i / 12 + this.time * speed) % 1;
         const spread = (0.10 + 0.30 * t) * len * 0.16;
         const cxp = pa[0] + dx * t + px * lane * spread;
         const cyp = pa[1] + dy * t + py * lane * spread;
-        const sl = (8 + t * 26) * (0.7 + ((i * 29) % 10) / 18);
+        const sl = (7 + t * 20) * (0.7 + ((i * 29) % 10) / 18);
         const fade = Math.sin(Math.PI * t);
-        ctx.strokeStyle = i % 3 ? `rgba(255,255,255,${(0.55 * fade).toFixed(3)})`
-          : rgba(color, (0.8 * fade).toFixed(3));
-        ctx.lineWidth = 1.2 + t * 2.6;
+        ctx.strokeStyle = i % 3 ? `rgba(255,255,255,${(0.30 * fade).toFixed(3)})`
+          : rgba(color, (0.45 * fade).toFixed(3));
+        ctx.lineWidth = 0.9 + t * 1.4;
         ctx.beginPath();
         ctx.moveTo(cxp - ux * sl, cyp - uy * sl);
         ctx.lineTo(cxp, cyp);
@@ -515,29 +564,46 @@ export class Renderer {
       const wz = kart.z + rz * side * 0.72 + fz * fwd * 0.78;
       B(wx, elev + 0.02, wz, heading, 0.34, 0.52, 0.52, '#262a31', '#171a1f', '#2e333b');
     }
-    // body: floor pan, nose, side pods, seat back, rear wing
+    // body: floor pan, nose, side pods, seat back, rear wing/fin, stripe
+    const kit = KART_KIT[kart.index % KART_KIT.length];
     B(kart.x, elev + 0.16, kart.z, heading, 1.5, 0.34, 2.3, kart.color, kart.dark, kart.dark);
     const noseX = kart.x + fx * 1.05, noseZ = kart.z + fz * 1.05;
-    B(noseX, elev + 0.2, noseZ, heading, 0.95, 0.3, 0.7, kart.color, kart.dark, kart.color);
+    B(noseX, elev + 0.2, noseZ, heading, kit.noseW, 0.3, 0.7, kart.color, kart.dark, kart.color);
     for (const side of [-1, 1]) {
       const px = kart.x + rx * side * 0.78 - fx * 0.25, pz = kart.z + rz * side * 0.78 - fz * 0.25;
-      B(px, elev + 0.3, pz, heading, 0.34, 0.4, 1.15, kart.color, kart.dark, kart.dark);
+      B(px, elev + 0.3, pz, heading, 0.34 * kit.pod, 0.4 * kit.pod, 1.15, kart.color, kart.dark, kart.dark);
     }
+    // accent deck stripe, readable from the chase cam
+    const stripeX = kart.x - fx * 0.62, stripeZ = kart.z - fz * 0.62;
+    B(stripeX, elev + 0.5, stripeZ, heading, 0.36, 0.07, 1.15, kit.accent, kit.accent, kit.accent);
     const seatX = kart.x - fx * 0.72, seatZ = kart.z - fz * 0.72;
     B(seatX, elev + 0.42, seatZ, heading, 0.95, 0.85, 0.32, '#23272e', '#171a1f', kart.dark);
     const wingX = kart.x - fx * 1.18, wingZ = kart.z - fz * 1.18;
-    B(wingX, elev + 0.86, wingZ, heading, 1.55, 0.14, 0.5, kart.color, kart.dark, kart.color);
-    B(wingX, elev + 0.5, wingZ, heading, 0.18, 0.4, 0.3, '#23272e', '#171a1f', '#23272e');
+    if (kit.wing === 'fin') {
+      B(wingX, elev + 0.55, wingZ, heading, 0.16, 0.95, 0.85, kit.accent, kart.dark, kart.color);
+    } else {
+      const wingY = kit.wing === 'tall' ? 0.98 : 0.72;
+      B(wingX, elev + wingY, wingZ, heading, kit.wingW, 0.14, 0.5, kart.color, kart.dark, kit.accent);
+      B(wingX, elev + 0.5, wingZ, heading, 0.18, wingY - 0.42, 0.3, '#23272e', '#171a1f', '#23272e');
+      // wing endplates in accent — the silhouette cue at distance
+      for (const side of [-1, 1]) {
+        const ex = wingX + rx * side * (kit.wingW / 2 - 0.05), ez = wingZ + rz * side * (kit.wingW / 2 - 0.05);
+        B(ex, elev + wingY - 0.12, ez, heading, 0.09, 0.38, 0.55, kit.accent, kit.accent, kit.accent);
+      }
+    }
     // driver: torso + helmet with visor stripe
     const drvX = kart.x - fx * 0.32, drvZ = kart.z - fz * 0.32;
     B(drvX, elev + 0.5, drvZ, heading, 0.72, 0.62, 0.5, kart.dark, kart.dark, kart.color);
     const hp = this.project(drvX + fx * 0.05, elev + 1.38, drvZ + fz * 0.05);
     if (hp) {
       const r = Math.max(2.5, this.H / hp[2] * 0.34 * sc);
-      ctx.fillStyle = kart.color;
+      ctx.fillStyle = kit.helmet;
       ctx.beginPath(); ctx.arc(hp[0], hp[1], r, 0, 7); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillStyle = kart.color;
       ctx.beginPath(); ctx.arc(hp[0], hp[1] - r * 0.18, r * 0.98, Math.PI * 1.08, Math.PI * 1.92); ctx.fill();
+      // centre helmet stripe in accent
+      ctx.fillStyle = kit.accent;
+      ctx.fillRect(hp[0] - r * 0.16, hp[1] - r * 1.02, r * 0.32, r * 0.72);
       ctx.fillStyle = '#18242f';
       ctx.fillRect(hp[0] - r * 0.8, hp[1] - r * 0.12, r * 1.6, r * 0.3);
     }
@@ -583,14 +649,16 @@ export class Renderer {
       this.spawnParticles(player.x, elev + 0.25, player.z,
         player.driftTier === 2 ? '#ff9a2e' : '#4fc3ff', 3, 3);
     }
-    if (race.tow.target && race.tow.charge > 5) {
+    if (race.tow.target && race.tow.charge > 5 && this.cosRng() < 0.45) {
+      // one soft mote now and then, offset off the stream's centre axis
       const elev = this.track.frameAt(player.s).elev;
       const t = race.tow.target;
-      for (let i = 0; i < 2; i++) {
-        const f = this.cosRng();
-        this.spawnParticles(t.x + (player.x - t.x) * f, elev + 0.45 + this.cosRng() * 0.5,
-          t.z + (player.z - t.z) * f, i % 2 ? '#ffd98a' : '#ffb020', 1, 0.5);
-      }
+      const f = this.cosRng();
+      const side = this.cosRng() < 0.5 ? -0.55 : 0.55;
+      const rx = -Math.cos(player.heading), rz = Math.sin(player.heading);
+      this.spawnParticles(t.x + (player.x - t.x) * f + rx * side,
+        elev + 0.45 + this.cosRng() * 0.5,
+        t.z + (player.z - t.z) * f + rz * side, '#ffcf7a', 1, 0.35);
     }
     const ctx = this.ctx;
     this.particles = this.particles.filter(p => (p.life -= dt) > 0);
