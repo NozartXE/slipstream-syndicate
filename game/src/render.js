@@ -3,6 +3,23 @@
 import { COLORS } from './config.js';
 import { makeRng } from './race.js';
 
+// hex -> [r,g,b], cached; used for ribbon alpha gradients and distance fog
+const rgbCache = new Map();
+function rgb(hex) {
+  if (!rgbCache.has(hex)) {
+    const n = parseInt(hex.slice(1), 16);
+    rgbCache.set(hex, [(n >> 16) & 255, (n >> 8) & 255, n & 255]);
+  }
+  return rgbCache.get(hex);
+}
+function rgba(hex, a) { const c = rgb(hex); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }
+function mixFog(hex, f) {
+  if (f <= 0.01) return hex;
+  const c = rgb(hex), fog = [214, 233, 238]; // pale horizon haze
+  const m = c.map((v, i) => Math.round(v + (fog[i] - v) * f));
+  return `rgb(${m[0]},${m[1]},${m[2]})`;
+}
+
 export class Renderer {
   constructor(canvas, track) {
     this.canvas = canvas;
@@ -148,18 +165,40 @@ export class Renderer {
     const sky = ctx.createLinearGradient(0, 0, 0, H * 0.62);
     sky.addColorStop(0, COLORS.skyTop); sky.addColorStop(0.6, COLORS.skyMid); sky.addColorStop(1, COLORS.skyLow);
     ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = 'rgba(255,244,200,0.9)';
-    ctx.beginPath(); ctx.arc(W * 0.66, H * 0.12, H * 0.045, 0, 7); ctx.fill();
-    ctx.fillStyle = '#7fae7a';
-    ctx.beginPath();
-    ctx.moveTo(0, H * 0.56);
-    for (let i = 0; i <= 12; i++) {
-      const x = (i / 12) * W;
-      const y = H * 0.56 - (Math.sin(i * 1.9 + this.camHeading * 3) * 0.5 + 0.5) * H * 0.13 - H * 0.02;
-      ctx.lineTo(x, y);
-    }
-    ctx.lineTo(W, H * 0.56); ctx.closePath(); ctx.fill();
+    // sun with a soft halo
+    const halo = ctx.createRadialGradient(W * 0.66, H * 0.12, 0, W * 0.66, H * 0.12, H * 0.16);
+    halo.addColorStop(0, 'rgba(255,244,200,0.85)');
+    halo.addColorStop(0.35, 'rgba(255,244,200,0.35)');
+    halo.addColorStop(1, 'rgba(255,244,200,0)');
+    ctx.fillStyle = halo; ctx.fillRect(W * 0.66 - H * 0.16, H * 0.12 - H * 0.16, H * 0.32, H * 0.32);
+    ctx.fillStyle = 'rgba(255,248,216,0.95)';
+    ctx.beginPath(); ctx.arc(W * 0.66, H * 0.12, H * 0.042, 0, 7); ctx.fill();
+    // two rounded hill layers (summed sines, smooth silhouette); the far
+    // layer is pre-hazed toward the sky so depth reads before the fog band
+    const hillLayer = (baseY, amp, phase, color, seedA, seedB) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(-4, baseY + 2);
+      const steps = 72;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const x = t * (W + 8) - 4;
+        const swell = 0.55 + 0.45 * Math.sin(t * seedA + phase)
+          + 0.28 * Math.sin(t * seedB + phase * 1.7 + 1.3);
+        ctx.lineTo(x, baseY - Math.max(0.08, swell) * amp);
+      }
+      ctx.lineTo(W + 4, baseY + 2);
+      ctx.closePath(); ctx.fill();
+    };
+    hillLayer(H * 0.565, H * 0.16, this.camHeading * 1.6, '#8fb996', 9.4, 23.0);
+    hillLayer(H * 0.578, H * 0.105, this.camHeading * 2.6 + 2.1, '#679c5c', 12.6, 31.0);
     ctx.fillStyle = COLORS.grassDark; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    // horizon fog band: melts hill bases and the far grass into the sky
+    const fogBand = ctx.createLinearGradient(0, H * 0.40, 0, H * 0.60);
+    fogBand.addColorStop(0, 'rgba(230,242,240,0)');
+    fogBand.addColorStop(0.72, 'rgba(230,242,240,0.20)');
+    fogBand.addColorStop(1, 'rgba(230,242,240,0)');
+    ctx.fillStyle = fogBand; ctx.fillRect(0, H * 0.40, W, H * 0.20);
 
     this.drawRoad(race);
     this.drawDecor(race);
@@ -184,19 +223,22 @@ export class Renderer {
       const seg = Math.floor((((s % L) + L) % L) / 9);
       const edge = (f, lat) => [f.x - f.dz * lat, f.elev, f.z + f.dx * lat];
       const ha = a.width / 2, hb = b.width / 2;
+      // distance fog: far segments melt toward the horizon haze colour
+      const fogF = Math.max(0, Math.min(0.62, ((s - player.s) - 62) / 135)) * 0.62;
+      const F = (hex) => mixFog(hex, fogF);
       // runoff / grass verge
       this.quad3(edge(a, -(ha + 6.8)), edge(a, ha + 6.8), edge(b, hb + 6.8), edge(b, -(hb + 6.8)),
-        seg % 2 ? COLORS.grass : COLORS.grassDark);
-      this.quad3(edge(a, -(ha + 1.6)), edge(a, ha + 1.6), edge(b, hb + 1.6), edge(b, -(hb + 1.6)), COLORS.runoff);
+        F(seg % 2 ? COLORS.grass : COLORS.grassDark));
+      this.quad3(edge(a, -(ha + 1.6)), edge(a, ha + 1.6), edge(b, hb + 1.6), edge(b, -(hb + 1.6)), F(COLORS.runoff));
       // kerbs
-      const kerb = seg % 2 ? COLORS.kerbA : COLORS.kerbB;
+      const kerb = F(seg % 2 ? COLORS.kerbA : COLORS.kerbB);
       this.quad3(edge(a, -(ha + 0.8)), edge(a, -ha), edge(b, -hb), edge(b, -(hb + 0.8)), kerb);
       this.quad3(edge(a, ha), edge(a, ha + 0.8), edge(b, hb + 0.8), edge(b, hb), kerb);
       // asphalt
       this.quad3(edge(a, -ha), edge(a, ha), edge(b, hb), edge(b, -hb),
-        seg % 2 ? COLORS.asphalt : COLORS.asphaltAlt);
+        F(seg % 2 ? COLORS.asphalt : COLORS.asphaltAlt));
       // dashed centre line
-      if (seg % 2 === 0) this.quad3(edge(a, -0.16), edge(a, 0.16), edge(b, 0.16), edge(b, -0.16), COLORS.line);
+      if (seg % 2 === 0) this.quad3(edge(a, -0.16), edge(a, 0.16), edge(b, 0.16), edge(b, -0.16), F(COLORS.line));
       // start/finish chequers near s=0
       const wrapped = ((s % L) + L) % L;
       if (wrapped < 4.5) {
@@ -329,32 +371,48 @@ export class Renderer {
       : stage === 'charged' ? COLORS.towCharged : COLORS.towBuilding;
     const elev = this.track.frameAt(me.s).elev;
     const targetElev = this.track.frameAt(target.s).elev;
-    const width = 0.34 + (tow.charge / 100) * 0.62;
+    const width = 0.52 + (tow.charge / 100) * 0.88;
     const ctx = this.ctx;
-    // three parallel translucent ribbons, rival tail -> player nose
+    // three wind streamers, rival tail -> player nose. Each is drawn in
+    // lengthwise segments with an alpha envelope (feathered at the rival,
+    // strongest mid-stream, easing into the player's nose) and a width
+    // taper, so it reads as moving air — never a solid board.
     const fx = Math.sin(me.heading), fz = Math.cos(me.heading);
     const rx = -fz, rz = fx;
+    const SEG = 12;
     for (const off of [-1, 0, 1]) {
-      const o = off * width * 1.5;
+      const o = off * width * 1.32;
       const a = [target.x - Math.sin(target.heading) * 1.3 + rx * o, targetElev + 0.62, target.z - Math.cos(target.heading) * 1.3 + rz * o];
-      const b = [me.x + fx * 1.5 + rx * o * 0.4, elev + 0.55, me.z + fz * 1.5 + rz * o * 0.4];
-      const wHalf = width / 2;
-      const quad = [
-        [a[0] + rx * wHalf, a[1], a[2] + rz * wHalf],
-        [a[0] - rx * wHalf, a[1], a[2] - rz * wHalf],
-        [b[0] - rx * wHalf, b[1], b[2] - rz * wHalf],
-        [b[0] + rx * wHalf, b[1], b[2] + rz * wHalf],
-      ];
-      const ps = quad.map(p => this.project(...p));
-      if (ps.some(p => !p)) continue;
-      ctx.globalAlpha = off === 0 ? 0.88 : 0.62;
-      this.poly(ps, color);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = 'rgba(10,30,45,0.55)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ps.forEach((p, i) => { if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
-      ctx.closePath(); ctx.stroke();
+      const b = [me.x + fx * 1.5 + rx * o * 0.35, elev + 0.55, me.z + fz * 1.5 + rz * o * 0.35];
+      const baseAlpha = off === 0 ? 0.88 : 0.58;
+      for (let i = 0; i < SEG; i++) {
+        const t0 = i / SEG, t1 = (i + 1) / SEG;
+        const tm = (t0 + t1) / 2;
+        // alpha envelope + a travelling pulse so the stream visibly flows
+        const envelope = Math.sin(Math.PI * Math.pow(tm, 0.82));
+        const pulse = 0.78 + 0.22 * Math.sin(tm * 14 - this.time * 16 + off * 1.7);
+        const alpha = baseAlpha * Math.pow(envelope, 0.45) * pulse;
+        if (alpha < 0.015) continue;
+        const at = (t) => {
+          const wHalf = (width * (0.42 + 0.62 * t)) / 2; // narrow at rival, opens toward player
+          const cx = a[0] + (b[0] - a[0]) * t, cy = a[1] + (b[1] - a[1]) * t, cz = a[2] + (b[2] - a[2]) * t;
+          return [
+            [cx + rx * wHalf, cy, cz + rz * wHalf],
+            [cx - rx * wHalf, cy, cz - rz * wHalf],
+          ];
+        };
+        const [aL, aR] = at(t0), [bL, bR] = at(t1);
+        const ps = [aL, aR, bR, bL].map(q => this.project(...q));
+        if (ps.some(q => !q)) continue;
+        this.poly(ps, rgba(color, alpha.toFixed(3)));
+        // hairline longitudinal edges only — no closed outline box
+        ctx.strokeStyle = rgba(color, Math.min(0.5, alpha * 0.8).toFixed(3));
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(ps[0][0], ps[0][1]); ctx.lineTo(ps[3][0], ps[3][1]);
+        ctx.moveTo(ps[1][0], ps[1][1]); ctx.lineTo(ps[2][0], ps[2][1]);
+        ctx.stroke();
+      }
     }
     // chevrons flowing toward the player
     const pa = this.project(target.x, targetElev + 0.66, target.z);
@@ -365,15 +423,35 @@ export class Renderer {
       const ux = dx / len, uy = dy / len, px = -uy, py = ux;
       ctx.fillStyle = '#ffffff';
       for (let i = 0; i < 4; i++) {
-        const t = ((i / 4 + (this.time * 0.9) % 0.25) % 1);
+        const t = ((i / 5 + (this.time * 0.9) % 0.2) % 1);
         const cxp = pa[0] + dx * t, cyp = pa[1] + dy * t;
-        const size = 11 + t * 20;
+        const size = 11 + t * 18;
         this.poly([
           [cxp + ux * size, cyp + uy * size],
           [cxp - ux * size * 0.5 + px * size * 0.75, cyp - uy * size * 0.5 + py * size * 0.75],
           [cxp - ux * size * 0.5 - px * size * 0.75, cyp - uy * size * 0.5 - py * size * 0.75],
-        ], 'rgba(255,255,255,0.92)');
+        ], 'rgba(255,255,255,0.85)');
       }
+      // dense wind streaks racing down the stream toward the player
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 22; i++) {
+        const lane = ((i * 37) % 11) / 10 - 0.5;           // -0.5..0.5 across the stream
+        const speed = 0.55 + ((i * 53) % 10) / 22;
+        const t = (i / 22 + this.time * speed) % 1;
+        const spread = (0.10 + 0.30 * t) * len * 0.16;
+        const cxp = pa[0] + dx * t + px * lane * spread;
+        const cyp = pa[1] + dy * t + py * lane * spread;
+        const sl = (8 + t * 26) * (0.7 + ((i * 29) % 10) / 18);
+        const fade = Math.sin(Math.PI * t);
+        ctx.strokeStyle = i % 3 ? `rgba(255,255,255,${(0.55 * fade).toFixed(3)})`
+          : rgba(color, (0.8 * fade).toFixed(3));
+        ctx.lineWidth = 1.2 + t * 2.6;
+        ctx.beginPath();
+        ctx.moveTo(cxp - ux * sl, cyp - uy * sl);
+        ctx.lineTo(cxp, cyp);
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
       // corner brackets + label on the target
       const tp = this.project(target.x, targetElev + 0.7, target.z);
       if (tp) {
@@ -415,12 +493,18 @@ export class Renderer {
   drawKart(kart, race) {
     const elev = this.track.frameAt(kart.s).elev;
     const ctx = this.ctx;
+    // rivals render 15% larger so the pack reads at chase-cam distance;
+    // physics/collision radii are untouched
+    const sc = kart === race.player ? 1 : 1.15;
+    const B = (cx, cy, cz, heading, w, h, len, ct, cs, cr) => this.box(
+      kart.x + (cx - kart.x) * sc, elev + (cy - elev) * sc, kart.z + (cz - kart.z) * sc,
+      heading, w * sc, h * sc, len * sc, ct, cs, cr);
     const driftYaw = kart.drifting ? kart.driftDir * 0.42 : 0;
     const heading = kart.heading + driftYaw + kart.steerVis * 0.06;
     // shadow
     const sp = this.project(kart.x, elev + 0.03, kart.z);
     if (sp) {
-      const r = Math.max(3, this.H / sp[2] * 0.95);
+      const r = Math.max(3, this.H / sp[2] * 0.95 * sc);
       ctx.fillStyle = 'rgba(10,20,14,0.35)';
       ctx.beginPath(); ctx.ellipse(sp[0], sp[1], r, r * 0.34, 0, 0, 7); ctx.fill();
     }
@@ -429,27 +513,27 @@ export class Renderer {
     for (const [side, fwd] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
       const wx = kart.x + rx * side * 0.72 + fx * fwd * 0.78;
       const wz = kart.z + rz * side * 0.72 + fz * fwd * 0.78;
-      this.box(wx, elev + 0.02, wz, heading, 0.34, 0.52, 0.52, '#262a31', '#171a1f', '#2e333b');
+      B(wx, elev + 0.02, wz, heading, 0.34, 0.52, 0.52, '#262a31', '#171a1f', '#2e333b');
     }
     // body: floor pan, nose, side pods, seat back, rear wing
-    this.box(kart.x, elev + 0.16, kart.z, heading, 1.5, 0.34, 2.3, kart.color, kart.dark, kart.dark);
+    B(kart.x, elev + 0.16, kart.z, heading, 1.5, 0.34, 2.3, kart.color, kart.dark, kart.dark);
     const noseX = kart.x + fx * 1.05, noseZ = kart.z + fz * 1.05;
-    this.box(noseX, elev + 0.2, noseZ, heading, 0.95, 0.3, 0.7, kart.color, kart.dark, kart.color);
+    B(noseX, elev + 0.2, noseZ, heading, 0.95, 0.3, 0.7, kart.color, kart.dark, kart.color);
     for (const side of [-1, 1]) {
       const px = kart.x + rx * side * 0.78 - fx * 0.25, pz = kart.z + rz * side * 0.78 - fz * 0.25;
-      this.box(px, elev + 0.3, pz, heading, 0.34, 0.4, 1.15, kart.color, kart.dark, kart.dark);
+      B(px, elev + 0.3, pz, heading, 0.34, 0.4, 1.15, kart.color, kart.dark, kart.dark);
     }
     const seatX = kart.x - fx * 0.72, seatZ = kart.z - fz * 0.72;
-    this.box(seatX, elev + 0.42, seatZ, heading, 0.95, 0.85, 0.32, '#23272e', '#171a1f', kart.dark);
+    B(seatX, elev + 0.42, seatZ, heading, 0.95, 0.85, 0.32, '#23272e', '#171a1f', kart.dark);
     const wingX = kart.x - fx * 1.18, wingZ = kart.z - fz * 1.18;
-    this.box(wingX, elev + 0.86, wingZ, heading, 1.55, 0.14, 0.5, kart.color, kart.dark, kart.color);
-    this.box(wingX, elev + 0.5, wingZ, heading, 0.18, 0.4, 0.3, '#23272e', '#171a1f', '#23272e');
+    B(wingX, elev + 0.86, wingZ, heading, 1.55, 0.14, 0.5, kart.color, kart.dark, kart.color);
+    B(wingX, elev + 0.5, wingZ, heading, 0.18, 0.4, 0.3, '#23272e', '#171a1f', '#23272e');
     // driver: torso + helmet with visor stripe
     const drvX = kart.x - fx * 0.32, drvZ = kart.z - fz * 0.32;
-    this.box(drvX, elev + 0.5, drvZ, heading, 0.72, 0.62, 0.5, kart.dark, kart.dark, kart.color);
+    B(drvX, elev + 0.5, drvZ, heading, 0.72, 0.62, 0.5, kart.dark, kart.dark, kart.color);
     const hp = this.project(drvX + fx * 0.05, elev + 1.38, drvZ + fz * 0.05);
     if (hp) {
-      const r = Math.max(2.5, this.H / hp[2] * 0.34);
+      const r = Math.max(2.5, this.H / hp[2] * 0.34 * sc);
       ctx.fillStyle = kart.color;
       ctx.beginPath(); ctx.arc(hp[0], hp[1], r, 0, 7); ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
@@ -502,7 +586,11 @@ export class Renderer {
     if (race.tow.target && race.tow.charge > 5) {
       const elev = this.track.frameAt(player.s).elev;
       const t = race.tow.target;
-      this.spawnParticles((t.x + player.x) / 2, elev + 0.6, (t.z + player.z) / 2, '#bdf0ff', 2, 1.2);
+      for (let i = 0; i < 2; i++) {
+        const f = this.cosRng();
+        this.spawnParticles(t.x + (player.x - t.x) * f, elev + 0.45 + this.cosRng() * 0.5,
+          t.z + (player.z - t.z) * f, i % 2 ? '#ffd98a' : '#ffb020', 1, 0.5);
+      }
     }
     const ctx = this.ctx;
     this.particles = this.particles.filter(p => (p.life -= dt) > 0);
@@ -512,7 +600,7 @@ export class Renderer {
       if (!sp) continue;
       ctx.globalAlpha = Math.min(1, p.life * 2);
       ctx.fillStyle = p.color;
-      const r = Math.max(1.2, this.H / sp[2] * 0.09);
+      const r = Math.max(1.1, this.H / sp[2] * 0.055);
       ctx.beginPath(); ctx.arc(sp[0], sp[1], r, 0, 7); ctx.fill();
       ctx.globalAlpha = 1;
     }

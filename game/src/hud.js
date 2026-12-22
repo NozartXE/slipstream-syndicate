@@ -55,10 +55,26 @@ export class Hud {
     this.text(formatTime(race.time), 122 * u, 104 * u, 19 * u, '#e8f2fa', 700);
     if (p.bestLap) this.text(`BEST ${formatTime(p.bestLap)}`, 38 * u, 126 * u, 14 * u, '#9fb8cc', 600);
 
-    // top-right: minimap
-    const mw = 196 * u, mh = 148 * u, mx = W - mw - 18 * u, my = 16 * u;
+    // top-right: ONE panel — minimap on top, compact standings beneath it.
+    // (Was two stacked panels eating ~22% of the right edge.)
+    const mw = 178 * u, mapH = 118 * u, rowH = 16.5 * u;
+    const mh = mapH + 10 * u + race.standings.length * rowH + 8 * u;
+    const mx = W - mw - 16 * u, my = 14 * u;
     this.panel(mx, my, mw, mh);
-    this.drawMinimap(race, mx + 10 * u, my + 10 * u, mw - 20 * u, mh - 20 * u);
+    this.drawMinimap(race, mx + 9 * u, my + 8 * u, mw - 18 * u, mapH - 12 * u);
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(mx + 10 * u, my + mapH + 2 * u);
+    ctx.lineTo(mx + mw - 10 * u, my + mapH + 2 * u);
+    ctx.stroke();
+    race.standings.forEach((k, i) => {
+      const y = my + mapH + 12 * u + i * rowH;
+      ctx.fillStyle = k.color;
+      ctx.beginPath(); ctx.roundRect(mx + 12 * u, y - 5.5 * u, 11 * u, 11 * u, 3); ctx.fill();
+      this.text(`${i + 1}`, mx + 32 * u, y, 13 * u, k === p ? '#ffd23e' : '#9fb8cc', 800);
+      this.text(k.name, mx + 52 * u, y, 13.5 * u, k === p ? '#ffd23e' : '#dbe9f4', k === p ? 900 : 600);
+      if (k === p) this.text('◀', mx + mw - 14 * u, y, 12 * u, '#ffd23e', 900, 'right');
+    });
 
     // bottom-left: speed + drift state
     this.panel(18 * u, H - 104 * u, 188 * u, 86 * u);
@@ -104,16 +120,6 @@ export class Hud {
     if (p.wrongWayTime > 0.4) {
       this.text('WRONG WAY!', W / 2, H * 0.3, 34 * u, '#ff5040', 900, 'center');
     }
-    // live standings strip, right side under minimap
-    const sx = W - 150 * u - 18 * u;
-    this.panel(sx, 176 * u, 150 * u, 8 * 21 * u + 14 * u);
-    race.standings.forEach((k, i) => {
-      const y = 176 * u + 18 * u + i * 21 * u;
-      const ctx2 = this.ctx;
-      ctx2.fillStyle = k.color;
-      ctx2.beginPath(); ctx2.roundRect(sx + 12 * u, y - 7 * u, 14 * u, 14 * u, 3); ctx2.fill();
-      this.text(`${i + 1} ${k.name}`, sx + 34 * u, y, 15 * u, k === p ? '#ffd23e' : '#dbe9f4', k === p ? 900 : 600);
-    });
   }
 
   drawTowMeter(race, W, H, u) {

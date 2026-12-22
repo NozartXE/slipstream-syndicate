@@ -93,7 +93,7 @@ export function stageShot(race, name) {
     // Esses pack: fresh Turbo in the slot, shielded rival alongside.
     race.phase = 'racing';
     race.time = 132.5;
-    const base = L * 0.55 + 9;
+    const base = L * 0.55 - 21; // item-box row (0.55L) dead ahead in frame
     place(race, race.karts[0], base + 26, -1.8, 25, 3);
     place(race, race.karts[1], base + 15, 2.0, 24.5, 3);
     place(race, p, base, -0.6, 24, 3);
